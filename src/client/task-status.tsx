@@ -303,9 +303,18 @@ export function TaskStatusBar(
           }}
         >
           <StateDot state={meta.state} size={10} />
-          <CommandBubble className="dts-cmdwrap" text={task.label}>
-            <span className="dts-cmd">{task.label}</span>
-          </CommandBubble>
+          {/* 只有内侧已展开 detail 的那一行才带完整命令气泡; 未展开的行保持轻。 */}
+          {isExpanded
+            ? (
+              <CommandBubble className="dts-cmdwrap" text={task.label}>
+                <span className="dts-cmd">{task.label}</span>
+              </CommandBubble>
+            )
+            : (
+              <span className="dts-cmdwrap">
+                <span className="dts-cmd">{task.label}</span>
+              </span>
+            )}
           <span className="dts-meta">{timeText(task, t)}</span>
           <span className="dts-meta">{t(meta.label)}</span>
           {task.status === 'running' && (
