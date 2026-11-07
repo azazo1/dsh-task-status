@@ -33,7 +33,8 @@ export function TaskIsland(props: { anchor: HTMLElement | null; open: boolean; o
   const { anchor, open, onClose, children } = props
   const ref = useRef<HTMLDivElement | null>(null)
 
-  // 先按上方可用空间限高，再按实际高度把底边贴到卡片上沿。
+  // 用 bottom 定位而不是 top: 浮层高度会随内容变化 (展开 tail、任务增减),
+  // 钉住底边才能在任何高度下都贴住卡片上沿; 若改用 top, 高度一变底边就悬空。
   useLayoutEffect(() => {
     if (!open) return
     const place = (): void => {
@@ -42,10 +43,10 @@ export function TaskIsland(props: { anchor: HTMLElement | null; open: boolean; o
       const rect = anchor.getBoundingClientRect()
       const cap = Math.min(MAX_HEIGHT, Math.max(MIN_HEIGHT, rect.top - VIEWPORT_MARGIN))
       el.style.maxHeight = `${cap}px`
-      const height = el.offsetHeight
       el.style.left = `${rect.left}px`
       el.style.width = `${rect.width}px`
-      el.style.top = `${Math.max(VIEWPORT_MARGIN, rect.top - height)}px`
+      el.style.top = 'auto'
+      el.style.bottom = `${Math.max(VIEWPORT_MARGIN, window.innerHeight - rect.top)}px`
     }
     place()
     window.addEventListener('resize', place)
@@ -63,6 +64,8 @@ export function TaskIsland(props: { anchor: HTMLElement | null; open: boolean; o
       if (!(target instanceof Node)) return
       if (ref.current?.contains(target) === true) return
       if (anchor?.contains(target) === true) return
+      // 终止确认框自带模态层, 点它不该顺手把浮层收起来。
+      if (target instanceof Element && target.closest('[role="dialog"]') !== null) return
       onClose()
     }
     const onKeyDown = (event: KeyboardEvent): void => {
@@ -78,7 +81,7 @@ export function TaskIsland(props: { anchor: HTMLElement | null; open: boolean; o
 
   if (!open) return null
   return createPortal(
-    <div ref={ref} className="dts-island" data-open="1" role="dialog">
+    <div ref={ref} className="dts-island" data-open="1" role="group">
       {children}
     </div>,
     document.body,

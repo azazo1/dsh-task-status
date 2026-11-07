@@ -132,10 +132,14 @@ function StopIcon(): ReactNode {
  */
 function TaskDetail(props: { task: WireTask; output: string; t: Translate }): ReactNode {
   const { task, output, t } = props
+  const text = output.trim()
+  const detail = task.detail?.trim() ?? ''
+  // 空详情与空输出都不渲染: 一个空的 detail 块会白白撑高浮层。
+  if (detail === '' && text === '') return null
   return (
     <div className="dts-detail">
-      {task.detail !== undefined && <span>{t('detail.label', { detail: task.detail })}</span>}
-      {output !== '' && <div className="dts-out">{output}</div>}
+      {detail !== '' && <span>{t('detail.label', { detail })}</span>}
+      {text !== '' && <div className="dts-out">{text}</div>}
     </div>
   )
 }
@@ -245,6 +249,7 @@ export function TaskStatusBar(
     </span>
   )
 
+  // 气泡只在展开后的任务行里出现: 收起态的卡片保持轻, 不放悬停预览。
   const head = single === undefined || singleMeta === undefined
     ? (
       <>
@@ -256,9 +261,9 @@ export function TaskStatusBar(
     : (
       <>
         <StateDot state={singleMeta.state} size={10} />
-        <CommandBubble className="dts-cmdwrap" text={single.label}>
+        <span className="dts-cmdwrap">
           <span className="dts-cmd">{single.label}</span>
-        </CommandBubble>
+        </span>
         <span className="dts-meta">{timeText(single, t)}</span>
         <span className="dts-meta">{t(singleMeta.label)}</span>
         {single.status === 'running' && (
