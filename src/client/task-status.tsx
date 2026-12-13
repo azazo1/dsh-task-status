@@ -1,23 +1,21 @@
 // azazo1/dsh-task-status 浏览器端 half：对话页输入区上方的后台任务状态条。
 // 经 `conversation.input.dock`（list 槽，与 queue/todo/goal 同 strip）注册。
 //
-// 形态（对齐 dsh 0.2.2 的官方 dock 家族）：
+// 与原生 dock 共享任务列表和会话权限.
 // - 卡片：menu 半透明面 + backdrop 模糊 + elevation 描边，36px 高，恒定不撑高；
 // - 单任务：卡片直接显示该任务行（命令 + 时间 + 状态 + 终止）；
 // - 多任务：卡片显示运行中计数 + chevron；
 // - 展开：连体浮层 portal 到 body，贴在卡片上沿向上生长，会话内容不位移；
 // - 命令：悬停出完整命令气泡，等宽、保真空白、可进可滚。
 //
-// 数据不依赖官方推送帧：Node half 注册只读任务路由（官方 `jobs.list`），
-// 本组件每 1s 轮询当前会话（任务投影的 `owner` 等于 sessionId）的活跃任务。
-//
-// 仅对话页显示：对话流列 `[data-chat-flow=""]` 只存在于 Chat 视图，组件用
-// MutationObserver 检测其存在性，切到 trajectory/taskboard 等视图时隐藏。
-import { useCallback, useEffect, useState } from 'react'
+// 订阅会话的原生任务列表, 仅在展开详情时共享任务输出流.
+import { useCallback, useEffect, useLayoutEffect, useRef, useState } from 'react'
+import type { JobView, ObservedJob } from '@deepseek-ai/dsh-api-job-controller/client'
+import type {} from '@deepseek-ai/dsh-client-ui-session/client'
 import {
   Button, IconChevronDownOutlineRegular, Modal, StateDot,
   type StateDotState,
-} from '@deepseek-ai/dsh-client-ui-primitives'
+} from '@deepseek-ai/dsh-client-ui-primitives/client'
 import type { Context } from '@deepseek-ai/cordis'
 import type { ReactNode } from 'react'
 // Context merges: the client scope comes from `@deepseek-ai/cordis`; the
@@ -28,16 +26,16 @@ import type {} from '@deepseek-ai/dsh-client-locale/client'
 // SlotMap merge: conversation.input.dock (ui-conversation) is declared by its
 // contract, and the owner share (InputZone) carries the Session snapshot.
 import type {} from '@deepseek-ai/dsh-client-ui-conversation/client'
-import type { PropsLocale, PropsRuntime } from '@deepseek-ai/dsh-client-ui-slots'
+import type { PropsLocale, PropsRuntime } from '@deepseek-ai/dsh-client-ui-slots/client'
 import { CommandBubble } from './command-bubble'
 import { TaskIsland } from './task-island'
 import { ensureStyles } from './styles'
 import {
-  isActive, requestTaskKill, useSessionTasks, useTaskOutputs,
-  type TaskState, type WireTask,
+  useChatVisibility, useSessionTasks, useTaskOutput,
+  type TaskId, type TaskSource, type TaskState,
 } from './data'
 
-declare module '@deepseek-ai/dsh-client-ui-slots' {
+declare module '@deepseek-ai/dsh-client-ui-slots/client' {
   interface LocaleNamespaceMap {
     /** Task-status copy. */
     'task-status': TaskStatusKey
@@ -53,6 +51,7 @@ const zh = {
   'task.killed': '已终止',
   'task.failed': '失败',
   'task.cancel': '终止任务',
+  'task.cancelFailed': '未能终止任务, 请重试.',
   'time.since': '{time} 起',
   'time.range': '{from} → {to}',
   'detail.label': '详情: {detail}',
@@ -72,6 +71,7 @@ const en = {
   'task.killed': 'Killed',
   'task.failed': 'Failed',
   'task.cancel': 'Stop task',
+  'task.cancelFailed': 'Unable to stop the task. Try again.',
   'time.since': 'since {time}',
   'time.range': '{from} → {to}',
   'detail.label': 'Detail: {detail}',
@@ -107,7 +107,7 @@ function clockText(value: number): string {
  * @param t - 翻译函数。
  * @returns 运行中为起点时刻，已结束为区间。
  */
-function timeText(task: WireTask, t: Translate): string {
+function timeText(task: JobView, t: Translate): string {
   const from = clockText(task.startedAt)
   return task.finishedAt === undefined
     ? t('time.since', { time: from })
@@ -130,56 +130,68 @@ function StopIcon(): ReactNode {
  * @param props.t - 翻译函数。
  * @returns 详情块。
  */
-function TaskDetail(props: { task: WireTask; output: string; t: Translate }): ReactNode {
+function TaskDetail(props: { task: JobView; output: ObservedJob | undefined; t: Translate }): ReactNode {
   const { task, output, t } = props
-  const text = output.trim()
-  const detail = task.detail?.trim() ?? ''
-  // 空详情与空输出都不渲染: 一个空的 detail 块会白白撑高浮层。
-  if (detail === '' && text === '') return null
+  const text = output?.text ?? ''
+  const detail = task.progress ?? task.detail
+  const tail = useRef<HTMLDivElement>(null)
+  const follow = useRef(true)
+  useLayoutEffect(() => {
+    const el = tail.current
+    if (el && follow.current) el.scrollTop = el.scrollHeight
+  }, [text])
+  if (!detail && !text && !output?.error && !output?.gapBefore) return null
   return (
     <div className="dts-detail">
-      {detail !== '' && <span>{t('detail.label', { detail })}</span>}
-      {text !== '' && <div className="dts-out">{text}</div>}
+      {detail && <span>{t('detail.label', { detail })}</span>}
+      {output?.gapBefore && <span>{t('output.lossy')}</span>}
+      {output?.error && <span role="alert">{output.error}</span>}
+      {text && <div className="dts-out" ref={tail} onScroll={({ currentTarget: el }) => {
+        follow.current = el.scrollHeight - el.scrollTop - el.clientHeight < 4
+      }}>{text}</div>}
     </div>
   )
 }
 
-/**
- * 对话页输入区上方的后台任务状态条：仅 Chat 视图显示，轮询该会话任务。
- * @param props - dock 槽运行时 props（含 session）与 locale 座位。
- * @returns 状态条卡片与打开时的连体浮层。
- */
-export function TaskStatusBar(
-  props: PropsRuntime<'conversation.input.dock'> & PropsLocale<'task-status'>,
-): ReactNode {
+type DockProps = PropsRuntime<'conversation.input.dock'> & PropsLocale<'task-status'> & TaskSource
+
+export function TaskStatusBar(props: DockProps): ReactNode {
+  const { anchor, visible } = useChatVisibility()
+  return <><span hidden ref={anchor} />{visible && <SessionTasks key={props.session.sessionId} {...props} />}</>
+}
+
+function SessionTasks(props: DockProps): ReactNode {
   const { t, session } = props
   const sessionId = session.sessionId
-  const tasks = useSessionTasks(sessionId)
-  const [inChat, setInChat] = useState(false)
+  const active = useSessionTasks(props, sessionId)
+  const canKill = props.useSessionAccess(sessionId, 'job/kill')
   const [open, setOpen] = useState(false)
-  const [expanded, setExpanded] = useState<string | null>(null)
-  const [confirming, setConfirming] = useState<string | null>(null)
-  const [cancelling, setCancelling] = useState<string | null>(null)
+  const [expanded, setExpanded] = useState<TaskId | null>(null)
+  const [confirming, setConfirming] = useState<TaskId | null>(null)
+  const [cancelling, setCancelling] = useState<TaskId | null>(null)
+  const [cancelFailed, setCancelFailed] = useState(false)
   const [card, setCard] = useState<HTMLDivElement | null>(null)
-  const outputs = useTaskOutputs(sessionId, expanded, t('output.lossy'))
+  const output = useTaskOutput(props, sessionId, active, active.find(job => job.id === expanded)?.id)
+  const confirmationTarget = canKill && active.find(job => job.id === confirming && job.status === 'running')
 
   const closeIsland = useCallback((): void => {
     setOpen(false)
     setExpanded(null)
   }, [])
 
-  const cancelTask = useCallback(async (taskId: string): Promise<void> => {
-    if (cancelling !== null) return
-    setCancelling(taskId)
-    await requestTaskKill(taskId, sessionId)
-    setCancelling(null)
-  }, [cancelling, sessionId])
-
-  const confirmTask = useCallback((): void => {
-    const taskId = confirming
-    setConfirming(null)
-    if (taskId !== null) void cancelTask(taskId)
-  }, [cancelTask, confirming])
+  const confirmTask = async (): Promise<void> => {
+    if (!confirmationTarget || cancelling !== null) return
+    setCancelling(confirmationTarget.id)
+    try {
+      const result = await props.kill(sessionId, confirmationTarget.id)
+      if (result.ok) setConfirming(null)
+      else setCancelFailed(true)
+    } catch {
+      setCancelFailed(true)
+    } finally {
+      setCancelling(null)
+    }
+  }
 
   const toggleOpen = useCallback((): void => {
     // 收起时清掉展开行：下次打开回到「全收起」，但输出缓存仍在，点开不会空。
@@ -191,32 +203,17 @@ export function TaskStatusBar(
     setOpen(true)
   }, [open])
 
-  const toggleExpanded = useCallback((taskId: string): void => {
-    setExpanded(prev => (prev === taskId ? null : taskId))
+  const toggleExpanded = useCallback((taskId: TaskId): void => {
+    setExpanded((prev: TaskId | null) => (prev === taskId ? null : taskId))
   }, [])
 
-  // 对话页探针：flow 列存在性（navbar 同信号）。body 级 observer 只跑
-  // querySelector，回调轻量；view 切换（flow 移除/重建）都触发。
   useEffect(() => {
-    const check = (): void => {
-      setInChat(document.querySelector('[data-chat-flow=""]') !== null)
-    }
-    check()
-    const observer = new MutationObserver(check)
-    observer.observe(document.body, { childList: true, subtree: true })
-    return () => { observer.disconnect() }
-  }, [])
+    if (!confirmationTarget) setConfirming(null)
+    if (!active.some(job => job.id === expanded)) setExpanded(null)
+    if (active.length === 0) setOpen(false)
+  }, [active, expanded, confirmationTarget])
 
-  const active = tasks.filter(isActive)
-  // 任务全部结束：收起浮层，免得留下一个空面板。
-  useEffect(() => {
-    if (active.length === 0) {
-      setOpen(false)
-      setExpanded(null)
-    }
-  }, [active.length])
-
-  if (!inChat || active.length === 0) return null
+  if (active.length === 0) return null
 
   const running = active.filter(task => task.status === 'running').length
   const single = active.length === 1 ? active[0] : undefined
@@ -225,10 +222,10 @@ export function TaskStatusBar(
 
   const confirmation = (
     <Modal
-      open={confirming !== null}
+      open={Boolean(confirmationTarget)}
       onClose={() => setConfirming(null)}
       title={t('confirm.title')}
-      description={t('confirm.description')}
+      description={cancelFailed ? t('task.cancelFailed') : t('confirm.description')}
       closeLabel={t('confirm.cancel')}
       footer={
         <>
@@ -266,7 +263,7 @@ export function TaskStatusBar(
         </span>
         <span className="dts-meta">{timeText(single, t)}</span>
         <span className="dts-meta">{t(singleMeta.label)}</span>
-        {single.status === 'running' && (
+        {canKill && single.status === 'running' && (
           <button
             type="button"
             className="dts-kill"
@@ -275,6 +272,7 @@ export function TaskStatusBar(
             disabled={cancelling === single.id}
             onClick={(event) => {
               event.stopPropagation()
+              setCancelFailed(false)
               setConfirming(single.id)
             }}
           >
@@ -297,6 +295,7 @@ export function TaskStatusBar(
           aria-expanded={isExpanded}
           onClick={() => toggleExpanded(task.id)}
           onKeyDown={(event) => {
+            if (event.target !== event.currentTarget) return
             if (event.key !== 'Enter' && event.key !== ' ') return
             event.preventDefault()
             toggleExpanded(task.id)
@@ -317,7 +316,7 @@ export function TaskStatusBar(
             )}
           <span className="dts-meta">{timeText(task, t)}</span>
           <span className="dts-meta">{t(meta.label)}</span>
-          {task.status === 'running' && (
+          {canKill && task.status === 'running' && (
             <button
               type="button"
               className="dts-kill"
@@ -326,6 +325,7 @@ export function TaskStatusBar(
               disabled={cancelling === task.id}
               onClick={(event) => {
                 event.stopPropagation()
+                setCancelFailed(false)
                 setConfirming(task.id)
               }}
             >
@@ -333,7 +333,7 @@ export function TaskStatusBar(
             </button>
           )}
         </div>
-        {isExpanded && <TaskDetail task={task} output={outputs[task.id] ?? ''} t={t} />}
+        {isExpanded && <TaskDetail task={task} output={output} t={t} />}
       </div>
     )
   })
@@ -348,6 +348,7 @@ export function TaskStatusBar(
           aria-expanded={open}
           onClick={toggleOpen}
           onKeyDown={(event) => {
+            if (event.target !== event.currentTarget) return
             if (event.key !== 'Enter' && event.key !== ' ') return
             event.preventDefault()
             toggleOpen()
@@ -364,14 +365,14 @@ export function TaskStatusBar(
   )
 }
 
-/** 需要此插件声明的服务：slots + locale。 */
-export const inject = ['slots', 'locale']
+export const inject = ['slots', 'locale', 'jobs', 'uiSession']
 
 /**
  * 注册样式、词典与 dock 槽。
  * @param ctx - 客户端插件上下文。
  */
 export function apply(ctx: Context): void {
+  const jobs = ctx.jobs
   ctx.effect(() => ensureStyles(), 'task-status: styles')
   ctx.effect(() => ctx.locale.register(NS, { zh, en }), 'task-status: dictionaries')
   // 0806 slots 契约：注册走 ctx.slots.inject（等待槽声明、随声明坍缩自动移除）。
@@ -381,5 +382,11 @@ export function apply(ctx: Context): void {
       id: 'task-status',
       order: 10,
       locale: NS,
+      inject: () => ({
+        hooks: { jobs: jobs.state },
+        watchRows: jobs.watchRows.bind(jobs),
+        observe: jobs.observe.bind(jobs),
+        kill: jobs.kill.bind(jobs),
+      }),
     }, TaskStatusBar))
 }
