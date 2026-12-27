@@ -44,7 +44,7 @@ Restart `dsh web` afterwards and refresh the browser once.
 
 Desktop installs into the `desktop` profile. That profile is owned exclusively by the Electron app and `dsh plugin` refuses `--profile desktop`, so use the in-app plugin manager: enter the package name or local directory matching the command above at the install entry on the plugins page. Restart the app afterwards and refresh the window once.
 
-Requires DSH `^0.3.0-rc.1` and React 19. Development dependencies pin DSH to `0.3.0-rc.1`.
+Requires DSH `^0.4.0-rc.1` and React 19. Development dependencies pin DSH to `0.4.0-rc.1`.
 
 The `web` and `desktop` profiles run the same Web application; the desktop build only starts an extra Host subprocess and marks `<html>` with the platform, so one package serves both and needs no separate build.
 
